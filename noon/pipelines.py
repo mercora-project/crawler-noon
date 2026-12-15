@@ -20,6 +20,7 @@ class RedisIngestionPipeline:
         redis_db: int = 0,
         redis_key_prefix: str = "mercora",
         backend_queue_key: str = "mercora:scraped_listings_queue",
+        crawler=None,
     ):
         self.save_to_redis = save_to_redis
         self.push_to_backend_queue = push_to_backend_queue
@@ -28,6 +29,7 @@ class RedisIngestionPipeline:
         self.redis_db = redis_db
         self.redis_key_prefix = redis_key_prefix
         self.backend_queue_key = backend_queue_key
+        self.crawler = crawler
         self.redis_service: Optional[RedisService] = None
 
     @classmethod
@@ -41,16 +43,19 @@ class RedisIngestionPipeline:
             redis_db=s.getint("REDIS_DB", 0),
             redis_key_prefix=s.get("REDIS_KEY_PREFIX", "mercora"),
             backend_queue_key=s.get("BACKEND_QUEUE_KEY", "mercora:scraped_listings_queue"),
+            crawler=crawler,
         )
 
-    def open_spider(self, spider):
-        save_override = getattr(spider, "save_to_redis", None)
-        if save_override is not None:
-            self.save_to_redis = bool(save_override)
+    def open_spider(self):
+        spider = getattr(self.crawler, "spider", None)
+        if spider is not None:
+            save_override = getattr(spider, "save_to_redis", None)
+            if save_override is not None:
+                self.save_to_redis = bool(save_override)
 
-        push_override = getattr(spider, "push_to_backend_queue", None)
-        if push_override is not None:
-            self.push_to_backend_queue = bool(push_override)
+            push_override = getattr(spider, "push_to_backend_queue", None)
+            if push_override is not None:
+                self.push_to_backend_queue = bool(push_override)
 
         self.redis_service = None
         if not self.save_to_redis:
@@ -66,7 +71,7 @@ class RedisIngestionPipeline:
         if svc.is_connected():
             self.redis_service = svc
 
-    def process_item(self, item, spider):
+    def process_item(self, item):
         if not self.redis_service:
             return item
 

@@ -4,6 +4,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from noon.services.tools import (
+    calculate_discount_percent,
     canonicalize_url,
     clean_title,
     extract_model_and_mpn,
@@ -293,22 +294,6 @@ def parse_product_api_response(
     feature_bullets = prod.get("feature_bullets") or []
     family_id = prod.get("family_id") or prod.get("catalog_code")
 
-    raw_attributes_envelope = {
-        "category_path": category_path,
-        "breadcrumbs": breadcrumbs,
-        "model_number": model_number,
-        "mpn": mpn,
-        "gtin": gtin,
-        "model_name": specs_dict.get("Model Name") or specs_dict.get("model_name"),
-        "condition": condition,
-        "variant_dimensions": variant_dimensions,
-        "images": images or [],
-        "feature_bullets": feature_bullets,
-        "family_id": family_id,
-        "specs": specs_dict,
-    }
-    raw_attributes_json = json.dumps(raw_attributes_envelope, ensure_ascii=False)
-
     variants = prod.get("variants", [])
     offers = variants[0].get("offers", []) if variants and isinstance(variants[0], dict) else []
 
@@ -334,6 +319,27 @@ def parse_product_api_response(
         flags = best_offer.get("flags", [])
         express_delivery = "fbn" in flags or "express" in flags
         in_stock = best_offer.get("is_buyable", True) and (best_offer.get("stock", 1) > 0)
+
+    discount_percent = (
+        None if current_price is None else (calculate_discount_percent(current_price, original_price) or 0.0)
+    )
+
+    raw_attributes_envelope = {
+        "category_path": category_path,
+        "breadcrumbs": breadcrumbs,
+        "model_number": model_number,
+        "mpn": mpn,
+        "gtin": gtin,
+        "model_name": specs_dict.get("Model Name") or specs_dict.get("model_name"),
+        "condition": condition,
+        "discount_percent": discount_percent,
+        "variant_dimensions": variant_dimensions,
+        "images": images or [],
+        "feature_bullets": feature_bullets,
+        "family_id": family_id,
+        "specs": specs_dict,
+    }
+    raw_attributes_json = json.dumps(raw_attributes_envelope, ensure_ascii=False)
 
     p_rating = prod.get("product_rating", {}) or {}
     rating = p_rating.get("value")
@@ -463,6 +469,10 @@ def parse_product_html_fallback(
     regional_spec = _extract_regional_spec(title, specs_dict)
     variant_dimensions = {"regional_spec": regional_spec} if regional_spec else {}
 
+    discount_percent = (
+        None if current_price is None else (calculate_discount_percent(current_price, original_price) or 0.0)
+    )
+
     raw_attributes_envelope = {
         "category_path": category_path,
         "breadcrumbs": breadcrumbs,
@@ -471,6 +481,7 @@ def parse_product_html_fallback(
         "gtin": gtin,
         "model_name": None,
         "condition": "New",
+        "discount_percent": discount_percent,
         "variant_dimensions": variant_dimensions,
         "images": images,
         "feature_bullets": [],

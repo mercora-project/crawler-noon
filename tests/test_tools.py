@@ -237,3 +237,18 @@ def test_build_price_update_payload_raises_on_anomaly():
             previous_price=4000.0,
         )
 
+
+def test_normalize_specs_cellular_and_units():
+    normalized = normalize_specs({
+        "Cellular Technology": "5.5G",
+        "Item Weight": "698g",
+        "Battery Capacity": "6800 Milliamp Hours",
+        "Height": "136 Centimeters",
+    })
+    assert normalized == {
+        "Cellular Technology": "5.5G",
+        "Item Weight": "698 g",
+        "Battery Capacity": "6800 mAh",
+        "Height": "136 cm",
+    }
+

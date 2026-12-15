@@ -193,11 +193,15 @@ def normalize_specs(specs: Optional[Dict[str, Any]]) -> Dict[str, str]:
 
         # Standardize units spacing
         val_str = re.sub(r"(?i)\b(\d+)\s*(gb|tb|mb)\b", lambda m: f"{m.group(1)} {m.group(2).upper()}", val_str)
-        val_str = re.sub(r"(?i)\b(\d+)\s*(mah)\b", r"\1 mAh", val_str)
+        val_str = re.sub(r"(?i)\b(\d+)\s*(?:mah|milliamp\s*hours?)\b", r"\1 mAh", val_str)
         val_str = re.sub(r"(?i)\b(\d+)\s*(mp|megapixels?)\b", r"\1 MP", val_str)
         val_str = re.sub(r'(?i)\b(\d+(?:\.\d+)?)\s*(?:in|inch|inches|")(?!\w)', r"\1 in", val_str)
+        val_str = re.sub(r"(?i)\b(\d+(?:\.\d+)?)\s*(?:cm|centimeters?|centimetres?)\b", r"\1 cm", val_str)
         val_str = re.sub(r"(?i)\b(\d+(?:\.\d+)?)\s*(kg|kilograms?)\b", r"\1 kg", val_str)
-        val_str = re.sub(r"(?i)\b(\d+(?:\.\d+)?)\s*(g|grams?)\b", r"\1 g", val_str)
+        key_lower = key_str.lower()
+        if "cellular" not in key_lower and "network" not in key_lower:
+            val_str = re.sub(r"(?i)\b(\d+(?:\.\d+)?)\s*grams?\b", r"\1 g", val_str)
+            val_str = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1 g", val_str)
         val_str = re.sub(r"(?i)\b(\d+)\s*(hz)\b", r"\1Hz", val_str)
 
         # Standardize casing for key
@@ -212,7 +216,7 @@ def extract_model_and_mpn(title: Optional[str], specs: Optional[Dict[str, Any]])
     if specs:
         for k, v in specs.items():
             k_lower = k.lower().replace("_", " ")
-            if k_lower in ("model number", "model name", "mpn", "part number", "manufacturer part number", "model code"):
+            if k_lower in ("item model number", "model number", "model name", "mpn", "part number", "manufacturer part number", "model code"):
                 val = str(v).strip()
                 if val and len(val) >= 3:
                     return val

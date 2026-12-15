@@ -198,3 +198,66 @@ def test_spiders_initialize_from_project_settings(monkeypatch):
     assert prod_spider.sku_list == ["N70105592V"]
     assert prod_spider.idle_timeout == 30.0
 
+
+def test_noon_discount_percent_in_api_and_html_envelopes():
+    import json
+    from noon.parsers import parse_product_api_response, parse_product_html_fallback
+
+    api_payload = {
+        "product": {
+            "product_title": "Test Watch",
+            "variants": [{"offers": [{"price": 1000, "sale_price": 750, "is_buyable": True, "stock": 5}]}],
+        }
+    }
+    api_parsed = parse_product_api_response(api_payload, AE_COUNTRY, "N999")
+    assert json.loads(api_parsed["raw_attributes_json"])["discount_percent"] == 25.0
+
+    html = """
+    <html><head>
+    <script type="application/ld+json">
+    {"@type":"Product","name":"Test Watch","offers":{"price":500,"availability":"https://schema.org/InStock"}}
+    </script>
+    </head></html>
+    """
+    html_parsed = parse_product_html_fallback(html, AE_COUNTRY, "N999", "https://www.noon.com/uae-en/p/N999/")
+    assert json.loads(html_parsed["raw_attributes_json"])["discount_percent"] == 0.0
+
+
+def test_redis_pipeline_from_crawler_no_deprecation(monkeypatch, recwarn):
+    monkeypatch.setenv("SCRAPY_SETTINGS_MODULE", "noon.settings")
+    from unittest.mock import MagicMock
+    from scrapy.crawler import Crawler
+    from scrapy.utils.project import get_project_settings
+    from noon.items import ProductDetailItem
+    from noon.pipelines import RedisIngestionPipeline
+    from noon.spiders.product_detail_spider import ProductDetailSpider
+
+    settings = get_project_settings()
+    crawler = Crawler(ProductDetailSpider, settings)
+    crawler.spider = ProductDetailSpider.from_crawler(crawler, sku="N70105592V", save_to_redis="false")
+
+    pipeline = RedisIngestionPipeline.from_crawler(crawler)
+    pipeline.open_spider()
+    assert pipeline.save_to_redis is False
+
+    mock_svc = MagicMock()
+    pipeline.redis_service = mock_svc
+    pipeline.push_to_backend_queue = True
+
+    item = ProductDetailItem(
+        sku="N70105592V",
+        url="https://www.noon.com/uae-en/p/N70105592V/",
+        title="iPhone 16 Pro",
+        current_price=4699.0,
+        original_price=5099.0,
+        currency="AED",
+        country_code="ae",
+        in_stock=True,
+        specifications={"Storage": "256 GB"},
+        store_id="22222222-2222-2222-2222-222222222222",
+    )
+    pipeline.process_item(item)
+    mock_svc.mark_crawled.assert_called_once_with("noon", "ae", "N70105592V")
+    mock_svc.push_to_ingestion_queue.assert_called_once()
+    assert not [w for w in recwarn if "ScrapyDeprecationWarning" in w.category.__name__]
+
