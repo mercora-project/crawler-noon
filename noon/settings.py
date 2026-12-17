@@ -1,4 +1,5 @@
 import os
+from noon.services.contracts import get_store_id
 
 BOT_NAME = "noon"
 
@@ -50,7 +51,10 @@ MAX_PAGES_PER_CATEGORY = 100
 ITEMS_PER_PAGE = 50
 MAX_CONSECUTIVE_EMPTY_PAGES = 2
 CRAWL_SUBCATEGORIES = True
-QUEUE_IDLE_TIMEOUT = 30.0
+QUEUE_IDLE_TIMEOUT = 0.0
+DAEMON_MAX_RUNTIME_SECONDS = int(os.getenv("DAEMON_MAX_RUNTIME_SECONDS", "172800"))
+DAEMON_POLL_INTERVAL_SECONDS = float(os.getenv("DAEMON_POLL_INTERVAL_SECONDS", "2.0"))
+SEEN_RESET_IDLE_SECONDS = int(os.getenv("SEEN_RESET_IDLE_SECONDS", "180"))
 
 COUNTRIES = {
     "ae": {
@@ -59,7 +63,7 @@ COUNTRIES = {
         "prefix": "uae-en",
         "locale": "en-ae",
         "currency": "AED",
-        "store_id": "22222222-2222-2222-2222-222222222222",
+        "store_id": get_store_id("noon", "ae"),
     },
 }
 

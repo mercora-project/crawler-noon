@@ -57,6 +57,13 @@ uv run scrapy crawl products -a sku=N70105592V -s SAVE_TO_REDIS=False -O data/sm
 uv run scrapy crawl category_urls -a countries=ae -a max_pages=10
 # Terminal 2:
 uv run scrapy crawl products -a countries=ae -a from_redis=true -a idle_timeout=60
+
+# Always-On Daemon Mode (48h max lifecycle, polls every 2s, 180s idle seen-memory reset)
+uv run scrapy crawl category_urls
+uv run scrapy crawl products
+
+# Trigger a daemon sweep via Redis control plane:
+redis-cli RPUSH mercora:noon:start_url '["ae","sa"]'
 ```
 
 ---

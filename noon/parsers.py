@@ -263,7 +263,7 @@ def parse_product_api_response(
     breadcrumbs = [b.get("name") for b in raw_crumbs if isinstance(b, dict) and b.get("name") and b.get("name") != "Home"]
     category_path = " > ".join(breadcrumbs) if breadcrumbs else (prod.get("category_code") or "")
 
-    model_number = extract_model_and_mpn(title, specs_dict)
+    model_number = extract_model_and_mpn(title, specs_dict, brand=brand)
     mpn = None
     raw_model = specs_dict.get("Model Number") or specs_dict.get("model_number")
     if raw_model and "," in raw_model:
@@ -330,6 +330,7 @@ def parse_product_api_response(
         "model_number": model_number,
         "mpn": mpn,
         "gtin": gtin,
+        "ean_or_upc": gtin,
         "model_name": specs_dict.get("Model Name") or specs_dict.get("model_name"),
         "condition": condition,
         "discount_percent": discount_percent,
@@ -465,7 +466,7 @@ def parse_product_html_fallback(
         except Exception:
             pass
 
-    model_number = extract_model_and_mpn(title, specs_dict)
+    model_number = extract_model_and_mpn(title, specs_dict, brand=brand)
     regional_spec = _extract_regional_spec(title, specs_dict)
     variant_dimensions = {"regional_spec": regional_spec} if regional_spec else {}
 
@@ -479,6 +480,7 @@ def parse_product_html_fallback(
         "model_number": model_number,
         "mpn": None,
         "gtin": gtin,
+        "ean_or_upc": gtin,
         "model_name": None,
         "condition": "New",
         "discount_percent": discount_percent,

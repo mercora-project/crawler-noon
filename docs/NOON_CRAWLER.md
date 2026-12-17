@@ -2,7 +2,7 @@
 
 > **Global Standard**: Follows [docs/CRAWLER_BLUEPRINT.md](../../docs/CRAWLER_BLUEPRINT.md).
 
-Standalone Scrapy project for **Noon.com UAE (`ae`, `AED`, `StoreId: 22222222-2222-2222-2222-222222222222`)**. All configuration lives in [`noon/settings.py`](../noon/settings.py).
+Standalone Scrapy project for **Noon.com UAE (`ae`, `AED`, `StoreId: bf2c2d7e-d7bb-5817-a753-635524d44e67` via `get_store_id("noon", "ae")`)**. All configuration lives in [`noon/settings.py`](../noon/settings.py).
 
 ---
 
@@ -24,7 +24,7 @@ Standalone Scrapy project for **Noon.com UAE (`ae`, `AED`, `StoreId: 22222222-22
 ### Phase 2: `products` (`ProductDetailSpider`)
 - **Product API**: `GET https://www.noon.com/_svc/catalog/api/v1/product/{sku}` with headers `X-Platform: web`, `X-Locale: en-ae`, `Accept: application/json`.
 - **HTML Fallback**: On `404` or invalid JSON only, requests `https://www.noon.com/uae-en/product/{sku}/p/` (or discovered `url`) and parses `application/ld+json` `Product` / `BreadcrumbList` via `parse_product_html_fallback()`. Returns `None` on empty/blocked HTML.
-- **Fields Extracted**: `brand` (normalized), `model_number` / `mpn`, `gtin`, `family_id`, `express_delivery` (`"fbn"` or `"express"` in offer `flags`), `rating`, `rating_count`, `feature_bullets`, `discount_percent`, and `variant_dimensions` (`color`, `storage`, `ram`, `screen_size`, `regional_spec`).
+- **Fields Extracted**: `brand` (normalized), `model_number` / `mpn`, `gtin` / `ean_or_upc`, `family_id`, `express_delivery` (`"fbn"` or `"express"` in offer `flags`), `rating`, `rating_count`, `feature_bullets`, `discount_percent`, and `variant_dimensions` (`color`, `storage`, `ram`, `screen_size`, `regional_spec`).
 - **Redis Streaming & Recovery**:
   - Pops batches of `16` items from `mercora:noon:ae:urls_to_crawl` via non-blocking `signals.spider_idle` until `-a limit` or `QUEUE_IDLE_TIMEOUT` (`30.0s`) expires.
   - Backfill (`SDIFF(discovered_skus, crawled_skus)`) only runs when `-a recover=true` is explicitly passed.
@@ -67,11 +67,13 @@ Standalone Scrapy project for **Noon.com UAE (`ae`, `AED`, `StoreId: 22222222-22
 | `idle_timeout` | `30` | Override `QUEUE_IDLE_TIMEOUT` |
 | `save_to_redis` | `true` / `false` | Override `SAVE_TO_REDIS` |
 | `push_to_backend_queue` | `true` / `false` | Override `PUSH_TO_BACKEND_QUEUE` |
+| `daemon` | `true` / `false` | Enable/disable Always-On Daemon mode (48h max runtime, 180s idle reset) |
 
 ---
 
 ## 4. Redis Keys & Sample Output
 
+- `mercora:noon:start_url` (`List` — daemon control-plane trigger, e.g. `RPUSH mercora:noon:start_url '["ae","sa"]'`)
 - `mercora:noon:ae:discovered_skus` (`Set`)
 - `mercora:noon:ae:urls_to_crawl` (`List`)
 - `mercora:noon:ae:crawled_skus` (`Set`)
@@ -79,7 +81,7 @@ Standalone Scrapy project for **Noon.com UAE (`ae`, `AED`, `StoreId: 22222222-22
 
 ```json
 {
-  "StoreId": "22222222-2222-2222-2222-222222222222",
+  "StoreId": "bf2c2d7e-d7bb-5817-a753-635524d44e67",
   "StoreSku": "N70105592V",
   "Url": "https://www.noon.com/uae-en/apple-iphone-16-pro-max-256gb-uae-version/N70105592V/p/",
   "RawTitle": "Apple iPhone 16 Pro Max 256GB Desert Titanium 5G UAE Version (TDRA)",
@@ -89,7 +91,7 @@ Standalone Scrapy project for **Noon.com UAE (`ae`, `AED`, `StoreId: 22222222-22
   "InStock": true,
   "SellerName": "noon",
   "IsPrimeOrExpress": true,
-  "RawAttributesJson": "{\"category_path\":\"Electronics & Mobiles > Mobiles\",\"breadcrumbs\":[\"Electronics & Mobiles\",\"Mobiles\"],\"model_number\":\"MYWJ3AE/A\",\"mpn\":\"A3296\",\"gtin\":\"012345678905\",\"model_name\":null,\"condition\":\"New\",\"discount_percent\":7.84,\"variant_dimensions\":{\"color\":\"Desert Titanium\",\"storage\":\"256 GB\",\"regional_spec\":\"UAE_TDRA\"},\"images\":[],\"feature_bullets\":[],\"family_id\":null,\"specs\":{\"Color\":\"Desert Titanium\",\"Internal Memory\":\"256 GB\"}}",
+  "RawAttributesJson": "{\"category_path\":\"Electronics & Mobiles > Mobiles\",\"breadcrumbs\":[\"Electronics & Mobiles\",\"Mobiles\"],\"model_number\":\"MYWJ3AE/A\",\"mpn\":\"A3296\",\"gtin\":\"012345678905\",\"ean_or_upc\":\"012345678905\",\"model_name\":null,\"condition\":\"New\",\"discount_percent\":7.84,\"variant_dimensions\":{\"color\":\"Desert Titanium\",\"storage\":\"256 GB\",\"regional_spec\":\"UAE_TDRA\"},\"images\":[],\"feature_bullets\":[],\"family_id\":null,\"specs\":{\"Color\":\"Desert Titanium\",\"Internal Memory\":\"256 GB\"}}",
   "CrawledAt": "2026-12-15T20:00:00+00:00",
   "Currency": "AED"
 }

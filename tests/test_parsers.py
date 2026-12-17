@@ -5,7 +5,7 @@ from noon.parsers import (
     parse_product_html_fallback,
     parse_subcategory_links,
 )
-from noon.services.contracts import ProductDetail, ScrapedListingRecord
+from noon.services.contracts import ProductDetail, ScrapedListingRecord, get_store_id
 
 AE_COUNTRY = {
     "code": "ae",
@@ -13,7 +13,7 @@ AE_COUNTRY = {
     "prefix": "uae-en",
     "locale": "en-ae",
     "currency": "AED",
-    "store_id": "22222222-2222-2222-2222-222222222222",
+    "store_id": get_store_id("noon", "ae"),
 }
 
 
@@ -64,6 +64,7 @@ def test_parse_product_api_response_with_regional_spec_gtin_and_contract():
 
     raw_attrs = json.loads(parsed["raw_attributes_json"])
     assert raw_attrs["gtin"] == "012345678905"
+    assert raw_attrs["ean_or_upc"] == "012345678905"
     assert raw_attrs["variant_dimensions"]["regional_spec"] == "UAE_TDRA"
     assert raw_attrs["variant_dimensions"]["storage"] == "256 GB"
     assert raw_attrs["mpn"] == "A3296"
@@ -102,8 +103,16 @@ def test_parse_product_api_response_with_regional_spec_gtin_and_contract():
         "CrawledAt",
         "Currency",
     ]
-    assert record["StoreId"] == "22222222-2222-2222-2222-222222222222"
+    assert record["StoreId"] == "bf2c2d7e-d7bb-5817-a753-635524d44e67"
     assert record["Currency"] == "AED"
+
+
+def test_noon_get_store_id_deterministic_and_env_override(monkeypatch):
+    monkeypatch.delenv("MERCORA_STORE_ID_NOON_AE", raising=False)
+    assert get_store_id("noon", "ae") == "bf2c2d7e-d7bb-5817-a753-635524d44e67"
+
+    monkeypatch.setenv("MERCORA_STORE_ID_NOON_AE", "custom-noon-uuid")
+    assert get_store_id("noon", "ae") == "custom-noon-uuid"
 
 
 def test_parse_product_api_response_rejects_empty_product():
@@ -196,7 +205,16 @@ def test_spiders_initialize_from_project_settings(monkeypatch):
     )
     assert list(prod_spider.target_countries.keys()) == ["ae"]
     assert prod_spider.sku_list == ["N70105592V"]
-    assert prod_spider.idle_timeout == 30.0
+    assert prod_spider.idle_timeout == 0.0
+
+    import pytest
+    from scrapy.exceptions import DontCloseSpider
+    prod_spider.streaming_redis = True
+    prod_spider.daemon_mode = True
+    prod_spider.daemon_poll_interval = 0.0
+    prod_spider._pop_redis_batch = lambda: []
+    with pytest.raises(DontCloseSpider):
+        prod_spider.spider_idle(prod_spider)
 
 
 def test_noon_discount_percent_in_api_and_html_envelopes():
@@ -260,4 +278,121 @@ def test_redis_pipeline_from_crawler_no_deprecation(monkeypatch, recwarn):
     mock_svc.mark_crawled.assert_called_once_with("noon", "ae", "N70105592V")
     mock_svc.push_to_ingestion_queue.assert_called_once()
     assert not [w for w in recwarn if "ScrapyDeprecationWarning" in w.category.__name__]
+
+
+def test_noon_redis_pop_start_job_formats():
+    from unittest.mock import MagicMock
+    from noon.services.redis_service import RedisService
+
+    svc = RedisService(host="127.0.0.1", port=6399, key_prefix="mercora")
+    mock_client = MagicMock()
+    svc.client = mock_client
+
+    assert svc.get_start_url_key("noon") == "mercora:noon:start_url"
+    mock_client.lpop.side_effect = [
+        '["ae", "sa"]',
+        '{"countries": ["ae"], "categories": ["small_appliances"], "max_pages": 4}',
+        "ae,sa",
+        None,
+    ]
+    assert svc.pop_start_job("noon") == {"countries": ["ae", "sa"]}
+    assert svc.pop_start_job("noon") == {
+        "countries": ["ae"],
+        "categories": ["small_appliances"],
+        "max_pages": 4,
+    }
+    assert svc.pop_start_job("noon") == {"countries": ["ae", "sa"]}
+    assert svc.pop_start_job("noon") is None
+
+
+def test_noon_category_spider_daemon_reset_and_max_runtime(monkeypatch):
+    import pytest
+    import time
+    from unittest.mock import MagicMock
+    from scrapy.crawler import Crawler
+    from scrapy.exceptions import DontCloseSpider
+    from scrapy.utils.project import get_project_settings
+    from noon.spiders.category_url_spider import CategoryUrlSpider
+
+    monkeypatch.setenv("SCRAPY_SETTINGS_MODULE", "noon.settings")
+    settings = get_project_settings()
+    crawler = Crawler(CategoryUrlSpider, settings)
+    spider = CategoryUrlSpider.from_crawler(crawler, daemon="true", save_to_redis="false")
+    spider.daemon_poll_interval = 0.0
+    assert spider.daemon_mode is True
+
+    mock_svc = MagicMock()
+    spider.redis_service = mock_svc
+    crawler.engine = MagicMock()
+
+    spider.active_job_countries = ["ae"]
+    spider.discovered_keys.add("ae:N123")
+    spider.total_discovered = 17
+    mock_svc.pop_start_job.return_value = {"countries": ["ae"], "categories": ["small_appliances"], "max_pages": 2}
+
+    with pytest.raises(DontCloseSpider):
+        spider.spider_idle(spider)
+
+    mock_svc.reset_discovered_set.assert_called_once_with("noon", "ae")
+    assert spider.total_discovered == 0
+    assert spider.discovered_keys == set()
+    assert spider.active_job_countries == ["ae"]
+    assert spider.max_pages == 2
+    assert crawler.engine.crawl.call_count >= 1
+
+    spider.active_job_countries = []
+    mock_svc.pop_start_job.return_value = None
+    spider.started_at = time.monotonic() - spider.daemon_max_runtime - 1.0
+    spider.spider_idle(spider)
+
+
+def test_noon_product_spider_daemon_skips_crawled_resets_after_180s_and_exits_at_48h(monkeypatch):
+    import pytest
+    import time
+    from unittest.mock import MagicMock
+    from scrapy.crawler import Crawler
+    from scrapy.exceptions import DontCloseSpider
+    from scrapy.utils.project import get_project_settings
+    from noon.spiders.product_detail_spider import ProductDetailSpider
+
+    monkeypatch.setenv("SCRAPY_SETTINGS_MODULE", "noon.settings")
+    settings = get_project_settings()
+    crawler = Crawler(ProductDetailSpider, settings)
+    spider = ProductDetailSpider.from_crawler(crawler, countries="ae", daemon="true")
+    spider.daemon_poll_interval = 0.0
+    spider.streaming_redis = True
+    crawler.engine = MagicMock()
+
+    mock_svc = MagicMock()
+    spider.redis_service = mock_svc
+    mock_svc.pop_crawl_targets.side_effect = [
+        [
+            {"sku": "N_CRAWLED", "country_code": "ae"},
+            {"sku": "N_FRESH", "country_code": "ae"},
+        ],
+        [],
+        [],
+        [],
+        [],
+    ]
+    mock_svc.is_crawled.side_effect = lambda store, c, sku: sku == "N_CRAWLED"
+
+    batch = spider._pop_redis_batch()
+    assert [t["sku"] for t in batch] == ["N_FRESH"]
+
+    spider.idle_since = time.monotonic() - 181.0
+    with pytest.raises(DontCloseSpider):
+        spider.spider_idle(spider)
+
+    mock_svc.reset_crawled_set.assert_called_once_with("noon", "ae")
+    assert spider.seen_skus == set()
+    assert spider.seen_reset_done is True
+
+    with pytest.raises(DontCloseSpider):
+        spider.spider_idle(spider)
+    assert mock_svc.reset_crawled_set.call_count == 1
+
+    spider.started_at = time.monotonic() - spider.daemon_max_runtime - 1.0
+    spider.spider_idle(spider)
+
 

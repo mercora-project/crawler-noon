@@ -10,11 +10,12 @@ from scrapy.exceptions import DontCloseSpider
 
 from noon.items import ProductDetailItem
 from noon.parsers import parse_product_api_response, parse_product_html_fallback
+from noon.services.contracts import get_store_id
 from noon.services.redis_service import RedisService
 
 logger = logging.getLogger("ProductDetailSpider")
 
-REDIS_BATCH_SIZE = 16
+REDIS_BATCH_SIZE = 4
 
 
 def _parse_bool(val: Optional[str]) -> Optional[bool]:
@@ -40,6 +41,7 @@ class ProductDetailSpider(scrapy.Spider):
         countries: Optional[str] = None,
         save_to_redis: Optional[str] = None,
         push_to_backend_queue: Optional[str] = None,
+        daemon: Optional[str] = None,
         *args,
         **kwargs,
     ):
@@ -58,8 +60,17 @@ class ProductDetailSpider(scrapy.Spider):
         self._countries_arg = countries
         self.save_to_redis = _parse_bool(save_to_redis)
         self.push_to_backend_queue = _parse_bool(push_to_backend_queue)
+        self._daemon_arg = _parse_bool(daemon)
 
-        self.idle_timeout = 30.0
+        self.direct_mode = bool(self.sku_list or self.single_url or self.input_file)
+        self.idle_timeout = 0.0
+        self.daemon_mode = False
+        self.daemon_max_runtime = 172800.0
+        self.daemon_poll_interval = 2.0
+        self.seen_reset_idle_seconds = 180.0
+        self.started_at = time.monotonic()
+        self.seen_reset_done = False
+
         self.redis_host = "localhost"
         self.redis_port = 6379
         self.redis_db = 0
@@ -71,12 +82,14 @@ class ProductDetailSpider(scrapy.Spider):
             "prefix": "uae-en",
             "locale": "en-ae",
             "currency": "AED",
-            "store_id": "22222222-2222-2222-2222-222222222222",
+            "store_id": get_store_id("noon", "ae"),
         }
 
         self.redis_service: Optional[RedisService] = None
         self.streaming_redis = False
         self.scheduled_count = 0
+        self.seen_skus: set[str] = set()
+        self.seen_keys: set[tuple[str, str]] = set()
         self.idle_since: Optional[float] = None
         self.total_scraped = 0
         self.total_failed = 0
@@ -92,8 +105,17 @@ class ProductDetailSpider(scrapy.Spider):
         self.idle_timeout = (
             self._idle_timeout_arg
             if self._idle_timeout_arg is not None
-            else settings.getfloat("QUEUE_IDLE_TIMEOUT", 30.0)
+            else settings.getfloat("QUEUE_IDLE_TIMEOUT", 0.0)
         )
+        self.daemon_max_runtime = settings.getfloat("DAEMON_MAX_RUNTIME_SECONDS", 172800.0)
+        self.daemon_poll_interval = settings.getfloat("DAEMON_POLL_INTERVAL_SECONDS", 2.0)
+        self.seen_reset_idle_seconds = settings.getfloat("SEEN_RESET_IDLE_SECONDS", 180.0)
+
+        if self._daemon_arg is not None:
+            self.daemon_mode = bool(self._daemon_arg) and (not self.direct_mode)
+        else:
+            self.daemon_mode = (not self.direct_mode) and (self.limit is None)
+
         self.redis_host = settings.get("REDIS_HOST", "localhost")
         self.redis_port = settings.getint("REDIS_PORT", 6379)
         self.redis_db = settings.getint("REDIS_DB", 0)
@@ -248,11 +270,28 @@ class ProductDetailSpider(scrapy.Spider):
 
         batch_limit = min(REDIS_BATCH_SIZE, remaining)
         targets: List[Dict[str, Any]] = []
+        max_pops = batch_limit * 4
+        pops = 0
         for c_code in self.target_countries:
-            if len(targets) >= batch_limit:
-                break
-            popped = redis_svc.pop_crawl_targets("noon", c_code, batch_size=batch_limit - len(targets))
-            targets.extend(popped)
+            while len(targets) < batch_limit and pops < max_pops:
+                popped = redis_svc.pop_crawl_targets("noon", c_code, batch_size=batch_limit - len(targets))
+                if not popped:
+                    break
+                pops += len(popped)
+                for item in popped:
+                    sku = (item.get("sku") or "").strip()
+                    item_country = (item.get("country_code") or c_code).strip().lower()
+                    if sku and (
+                        sku in self.seen_skus
+                        or (item_country, sku) in self.seen_keys
+                        or redis_svc.is_crawled("noon", item_country, sku)
+                    ):
+                        self.logger.debug("Skipping already-crawled SKU %s (%s)", sku, item_country)
+                        continue
+                    if sku:
+                        self.seen_skus.add(sku)
+                        self.seen_keys.add((item_country, sku))
+                    targets.append(item)
         return targets
 
     async def start(self):
@@ -303,7 +342,7 @@ class ProductDetailSpider(scrapy.Spider):
                 self.scheduled_count += 1
                 yield req
 
-    def spider_idle(self, spider):
+    def spider_idle(self, spider=None):
         if not self.streaming_redis:
             return
         if self.limit and self.scheduled_count >= self.limit:
@@ -312,6 +351,7 @@ class ProductDetailSpider(scrapy.Spider):
         batch = self._pop_redis_batch()
         if batch:
             self.idle_since = None
+            self.seen_reset_done = False
             for target in batch:
                 req = self._make_api_request(target)
                 if req:
@@ -321,12 +361,45 @@ class ProductDetailSpider(scrapy.Spider):
 
         if self.idle_since is None:
             self.idle_since = time.monotonic()
-            self.logger.info("Redis queue empty; waiting up to %.1fs for new items...", self.idle_timeout)
+            if self.daemon_mode:
+                self.logger.info(
+                    "Redis queue empty; daemon idling (poll=%.1fs, seen_reset=%.0fs, max_runtime=%.0fs)...",
+                    self.daemon_poll_interval,
+                    self.seen_reset_idle_seconds,
+                    self.daemon_max_runtime,
+                )
+            elif self._idle_timeout_arg is not None and self._idle_timeout_arg > 0:
+                self.logger.info("Redis queue empty; waiting up to %.1fs for new items...", self.idle_timeout)
 
-        if (time.monotonic() - self.idle_since) < self.idle_timeout:
-            raise DontCloseSpider
+        if not self.daemon_mode:
+            if self._idle_timeout_arg is not None and self._idle_timeout_arg > 0:
+                if (time.monotonic() - self.idle_since) < self.idle_timeout:
+                    if self.daemon_poll_interval > 0:
+                        time.sleep(min(self.daemon_poll_interval, self.idle_timeout))
+                    raise DontCloseSpider
+            self.logger.info("Queue empty; closing ProductDetailSpider.")
+            return
 
-        self.logger.info("Idle timeout (%.1fs) reached. Closing ProductDetailSpider.", self.idle_timeout)
+        if not self.seen_reset_done and (time.monotonic() - self.idle_since) >= self.seen_reset_idle_seconds:
+            self.seen_skus.clear()
+            self.seen_keys.clear()
+            redis_svc = self._get_redis_service()
+            if redis_svc:
+                for c_code in self.target_countries:
+                    redis_svc.reset_crawled_set("noon", c_code)
+            self.seen_reset_done = True
+            self.logger.info(
+                "Idle for %ds; reset seen/crawled memory in Redis and RAM.",
+                int(self.seen_reset_idle_seconds),
+            )
+
+        if (time.monotonic() - self.started_at) >= self.daemon_max_runtime:
+            self.logger.info("Daemon max runtime (48h) reached. Exiting cleanly.")
+            return
+
+        if self.daemon_poll_interval > 0:
+            time.sleep(self.daemon_poll_interval)
+        raise DontCloseSpider
 
     def _build_item(self, detail: Dict[str, Any], target: Dict[str, Any]) -> ProductDetailItem:
         self.total_scraped += 1
