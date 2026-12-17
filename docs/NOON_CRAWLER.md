@@ -1,5 +1,7 @@
 # Noon.com Crawler Technical Reference
 
+> **Global Standard**: Follows [docs/CRAWLER_BLUEPRINT.md](../../docs/CRAWLER_BLUEPRINT.md).
+
 Standalone Scrapy project for **Noon.com UAE (`ae`, `AED`, `StoreId: 22222222-2222-2222-2222-222222222222`)**. All configuration lives in [`noon/settings.py`](../noon/settings.py).
 
 ---
