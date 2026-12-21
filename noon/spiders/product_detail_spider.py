@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 import scrapy
 from scrapy import signals
 from scrapy.exceptions import DontCloseSpider
+from scrapy.spidermiddlewares.httperror import HttpError
 
 from noon.items import ProductDetailItem
 from noon.parsers import parse_product_api_response, parse_product_html_fallback
@@ -368,11 +369,11 @@ class ProductDetailSpider(scrapy.Spider):
                     self.seen_reset_idle_seconds,
                     self.daemon_max_runtime,
                 )
-            elif self._idle_timeout_arg is not None and self._idle_timeout_arg > 0:
+            elif self.idle_timeout > 0:
                 self.logger.info("Redis queue empty; waiting up to %.1fs for new items...", self.idle_timeout)
 
         if not self.daemon_mode:
-            if self._idle_timeout_arg is not None and self._idle_timeout_arg > 0:
+            if self.idle_timeout > 0:
                 if (time.monotonic() - self.idle_since) < self.idle_timeout:
                     if self.daemon_poll_interval > 0:
                         time.sleep(min(self.daemon_poll_interval, self.idle_timeout))
@@ -473,4 +474,14 @@ class ProductDetailSpider(scrapy.Spider):
     def handle_request_error(self, failure):
         sku = failure.request.meta.get("sku", "UNKNOWN")
         self.total_failed += 1
+        if failure.check(HttpError):
+            response = failure.value.response
+            self.logger.error(
+                "Request failed for SKU %s (status=%s, url=%s): %s",
+                sku,
+                response.status,
+                response.url,
+                failure.value,
+            )
+            return
         self.logger.error("Request failed for SKU %s: %s", sku, failure.value)
