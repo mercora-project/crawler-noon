@@ -1,7 +1,11 @@
 import os
+from dotenv import load_dotenv
 from noon.services.contracts import get_store_id
 
+load_dotenv()
+
 BOT_NAME = "noon"
+STORE_NAME = "noon"
 
 SPIDER_MODULES = ["noon.spiders"]
 NEWSPIDER_MODULE = "noon.spiders"

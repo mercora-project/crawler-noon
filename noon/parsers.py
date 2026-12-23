@@ -249,6 +249,8 @@ def parse_product_api_response(
         return None
 
     brand = normalize_brand(prod.get("brand"))
+    if brand and brand.lower() in {"generic", "unbranded", "no brand", "oem", "unknown", "other", "n/a", "none"}:
+        brand = None
 
     raw_specs = {}
     for s in prod.get("specifications", []):
@@ -273,6 +275,8 @@ def parse_product_api_response(
         mpn = parts[-1] if len(parts) > 1 else parts[0]
     elif raw_model and not model_number:
         model_number = raw_model.strip()
+    if not mpn and model_number:
+        mpn = model_number
 
     regional_spec = _extract_regional_spec(title, specs_dict)
     gtin = _extract_gtin(prod, specs_dict)
@@ -295,7 +299,18 @@ def parse_product_api_response(
     family_id = prod.get("family_id") or prod.get("catalog_code")
 
     variants = prod.get("variants", [])
-    offers = variants[0].get("offers", []) if variants and isinstance(variants[0], dict) else []
+    matched_variant = None
+    if isinstance(variants, list) and variants:
+        matched_variant = next(
+            (
+                v
+                for v in variants
+                if isinstance(v, dict)
+                and str(v.get("sku") or v.get("catalog_sku") or "").strip().upper() == str(sku or "").strip().upper()
+            ),
+            variants[0] if isinstance(variants[0], dict) else None,
+        )
+    offers = matched_variant.get("offers", []) if isinstance(matched_variant, dict) else []
 
     current_price = None
     original_price = None
@@ -318,7 +333,8 @@ def parse_product_api_response(
         seller_name = best_offer.get("store_name")
         flags = best_offer.get("flags", [])
         express_delivery = "fbn" in flags or "express" in flags
-        in_stock = best_offer.get("is_buyable", True) and (best_offer.get("stock", 1) > 0)
+        stock_val = best_offer.get("stock")
+        in_stock = bool(best_offer.get("is_buyable", True)) and ((stock_val if stock_val is not None else 1) > 0)
 
     discount_percent = (
         None if current_price is None else (calculate_discount_percent(current_price, original_price) or 0.0)

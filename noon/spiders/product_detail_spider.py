@@ -212,14 +212,18 @@ class ProductDetailSpider(scrapy.Spider):
         return count
 
     def _make_api_request(self, target: Dict[str, Any]) -> Optional[scrapy.Request]:
-        sku = target.get("sku")
+        url = target.get("url")
+        sku = (target.get("sku") or "").strip()
+        if not sku and url:
+            sku_match = re.search(r"/([A-Za-z0-9]+)/p/?", url)
+            if sku_match:
+                sku = sku_match.group(1)
         if not sku:
             return None
 
         c_code = target.get("country_code", self.default_country.get("code", "ae"))
         country = self.target_countries.get(c_code, self.default_country)
         c_locale = country.get("locale", "en-ae")
-        url = target.get("url")
 
         headers = {
             "X-Platform": "web",

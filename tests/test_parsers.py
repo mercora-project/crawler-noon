@@ -396,3 +396,40 @@ def test_noon_product_spider_daemon_skips_crawled_resets_after_180s_and_exits_at
     spider.spider_idle(spider)
 
 
+def test_noon_audit_fixes_variant_match_null_stock_brand_mpn_and_url_sku(monkeypatch):
+    import json
+    from scrapy.crawler import Crawler
+    from scrapy.utils.project import get_project_settings
+    from noon.parsers import parse_product_api_response
+    from noon.spiders.product_detail_spider import ProductDetailSpider
+
+    payload = {
+        "product": {
+            "product_title": "Widget Pro SM-X999",
+            "brand": "Generic",
+            "specifications": [{"name": "Model Number", "value": "SM-X999"}],
+            "variants": [
+                {"sku": "N_OTHER", "offers": [{"price": 100, "sale_price": 90, "is_buyable": True, "stock": 5}]},
+                {"sku": "N_TARGET", "offers": [{"price": 250, "sale_price": 200, "is_buyable": True, "stock": None}]},
+            ],
+        }
+    }
+    parsed = parse_product_api_response(payload, AE_COUNTRY, "N_TARGET")
+    assert parsed is not None
+    assert parsed["brand"] is None
+    assert parsed["current_price"] == 200.0
+    assert parsed["original_price"] == 250.0
+    assert parsed["in_stock"] is True
+    assert parsed["mpn"] == parsed["model_number"] == "SM-X999"
+    assert json.loads(parsed["raw_attributes_json"])["mpn"] == "SM-X999"
+
+    monkeypatch.setenv("SCRAPY_SETTINGS_MODULE", "noon.settings")
+    settings = get_project_settings()
+    assert settings.get("STORE_NAME") == "noon"
+    crawler = Crawler(ProductDetailSpider, settings)
+    spider = ProductDetailSpider.from_crawler(crawler, countries="ae", save_to_redis="false")
+    req = spider._make_api_request({"url": "https://www.noon.com/uae-en/widget/N12345678A/p/", "country_code": "ae"})
+    assert req is not None
+    assert req.url.endswith("/product/N12345678A")
+
+
